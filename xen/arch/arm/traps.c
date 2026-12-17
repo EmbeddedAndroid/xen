@@ -565,11 +565,12 @@ void inject_undef64_exception(struct cpu_user_regs *regs)
 /* Inject an abort exception into a 64 bit guest */
 static void inject_abt64_exception(struct cpu_user_regs *regs,
                                    int prefetch,
-                                   register_t addr)
+                                   register_t addr,
+                                   uint32_t iss)
 {
     vaddr_t handler;
     union hsr esr = {
-        .iss = 0,
+        .iss = iss,
         .len = 1,
     };
 
@@ -596,15 +597,15 @@ static void inject_abt64_exception(struct cpu_user_regs *regs,
 }
 
 static void inject_dabt64_exception(struct cpu_user_regs *regs,
-                                    register_t addr)
+                                    register_t addr, uint32_t iss)
 {
-    inject_abt64_exception(regs, 0, addr);
+    inject_abt64_exception(regs, 0, addr, iss);
 }
 
 static void inject_iabt64_exception(struct cpu_user_regs *regs,
                                     register_t addr)
 {
-    inject_abt64_exception(regs, 1, addr);
+    inject_abt64_exception(regs, 1, addr, 0);
 }
 
 #endif
@@ -631,13 +632,13 @@ static void inject_iabt_exception(struct cpu_user_regs *regs,
 }
 
 static void inject_dabt_exception(struct cpu_user_regs *regs,
-                                  register_t addr)
+                                  register_t addr, uint32_t iss)
 {
         if ( is_32bit_domain(current->domain) )
             inject_dabt32_exception(regs, addr);
 #ifdef CONFIG_ARM_64
         else
-            inject_dabt64_exception(regs, addr);
+            inject_dabt64_exception(regs, addr, iss);
 #endif
 }
 
@@ -1967,7 +1968,29 @@ inject_abt:
              "HSR=%#"PRIregister" pc=%#"PRIregister" gva=%#"PRIvaddr" gpa=%#"PRIpaddr"\n",
              hsr.bits, regs->pc, gva, gpa);
     if ( is_data )
-        inject_dabt_exception(regs, gva);
+    {
+        uint32_t iss = 0;
+
+#ifdef CONFIG_ARM_64
+        /*
+         * A guest kernel access to its upper (TTBR1) range that hits a hole
+         * in the p2m, such as a page lent away through FF-A, is reported as
+         * a level 3 permission fault so that the guest's exception fixups
+         * apply (copy_from_kernel_nofault() and the like). The default ISS,
+         * an address size fault, has no fixup in Linux. Not a translation
+         * fault: Linux re-walks its stage 1, finds the page mapped and
+         * retries the access forever. Lower-range addresses keep the
+         * default, as a permission fault there would send a uaccess back
+         * to a page the guest believes is mapped.
+         */
+        if ( fsc == FSC_FLT_TRANS && !xabt.s1ptw &&
+             !regs_mode_is_user(regs) && !is_32bit_domain(current->domain) &&
+             (gva & BIT(55, UL)) )
+            iss = FSC_FLT_PERM | 3 | (hsr.dabt.write << 6);
+#endif
+
+        inject_dabt_exception(regs, gva, iss);
+    }
     else
         inject_iabt_exception(regs, gva);
 }
