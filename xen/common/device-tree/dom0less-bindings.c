@@ -64,6 +64,11 @@ int __init parse_dom0less_node(struct dt_device_node *node,
 
     if ( dt_find_property(node, "xen,static-mem", NULL) )
     {
+        /* construct_hwdom allocates the hardware domain's memory itself */
+        if ( *flags & CDF_hardware )
+            panic("xen,static-mem is not supported for the hardware domain %s\n",
+                  dt_node_name(node));
+
         if ( llc_coloring_enabled )
             panic("LLC coloring and static memory are incompatible\n");
 
@@ -72,8 +77,8 @@ int __init parse_dom0less_node(struct dt_device_node *node,
 
     if ( dt_property_read_bool(node, "direct-map") )
     {
-        if ( !(*flags & CDF_staticmem) )
-            panic("direct-map is not valid for domain %s without static allocation.\n",
+        if ( !(*flags & (CDF_staticmem | CDF_hardware)) )
+            panic("direct-map is not valid for domain %s without static allocation or the hardware capability.\n",
                   dt_node_name(node));
 
         *flags |= CDF_directmap;

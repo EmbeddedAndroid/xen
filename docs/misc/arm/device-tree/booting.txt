@@ -209,8 +209,10 @@ with the following properties:
 
 - direct-map
 
-    Only available when statically allocated memory is used for the domain.
-    An empty property to request the memory of the domain to be
+    Only available when statically allocated memory is used for the domain,
+    or for the hardware domain, whose memory is then allocated 1:1 as for
+    dom0 (xen,static-mem is refused for the hardware domain). An empty
+    property to request the memory of the domain to be
     direct-map (guest physical address == physical address).
 
 - domain-cpupool
