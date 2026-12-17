@@ -86,6 +86,7 @@ struct ffa_shm_mem {
     uint16_t sender_id;
     uint16_t ep_id;     /* endpoint, the one lending */
     uint64_t handle;    /* FFA_HANDLE_INVALID if not set yet */
+    uint64_t tag;       /* the sender's, passed on to the SPMC */
     /* Endpoint memory access descriptor IMPDEF value (FF-A 1.2). */
     uint64_t impdef[2];
     /*
@@ -465,6 +466,7 @@ static int share_shm(struct ffa_shm_mem *shm, uint32_t ffa_vers)
     memset(descr, 0, sizeof(*descr));
     descr->sender_id = shm->sender_id;
     descr->handle = shm->handle;
+    descr->tag = shm->tag;
     /* A lender to a secure partition leaves the attributes to the borrower */
     descr->mem_reg_attr = shm->lend ? 0 : FFA_NORMAL_MEM_REG_ATTR;
     descr->mem_access_count = 1;
@@ -779,6 +781,7 @@ void ffa_handle_mem_share(struct cpu_user_regs *regs, bool lend)
         goto out_unlock;
     }
     shm->sender_id = trans.sender_id;
+    shm->tag = trans.tag;
     shm->ep_id = dst_id;
     memcpy(shm->impdef, impdef, sizeof(shm->impdef));
 
