@@ -162,6 +162,11 @@ struct boot_module {
 #endif
     paddr_t start;
     paddr_t size;
+    /*
+     * Where the boot loader put it, as the device tree names it: start
+     * moves when Xen decompresses the module in place.
+     */
+    paddr_t loaded_at;
 
 #if __has_include(<asm/bootfdt.h>)
     struct arch_boot_module arch;

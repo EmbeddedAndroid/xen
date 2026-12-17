@@ -255,6 +255,7 @@ struct boot_module __init *add_boot_module(boot_module_kind kind,
     mod = &mods->module[mods->nr_mods++];
     mod->kind = kind;
     mod->start = start;
+    mod->loaded_at = start;
     mod->size = size;
     mod->domU = domU;
 
@@ -350,7 +351,7 @@ struct boot_module * __init boot_module_find_by_addr_and_kind(
     for (i = 0 ; i < mods->nr_mods ; i++ )
     {
         mod = &mods->module[i];
-        if ( mod->kind == kind && mod->start == start )
+        if ( mod->kind == kind && mod->loaded_at == start )
             return mod;
     }
     return NULL;
