@@ -49,6 +49,24 @@ int __must_check arm_iommu_unmap_page(struct domain *d, dfn_t dfn,
  * >0 : IOMMU is not enabled/present or device is not connected to it.
  */
 int iommu_add_pci_sideband_ids(struct pci_dev *pdev);
+
+struct dt_device_node;
+
+/*
+ * An SMMU Xen does not drive, passed through to direct-mapped hardware
+ * domain @d: keep the groups and banks of its secure streams from @d.
+ * Returns the number of secure streams (0: nothing to keep), or <0.
+ */
+#ifdef CONFIG_ARM_SMMU
+int iommu_dt_hwdom_protect(struct domain *d, const struct dt_device_node *np);
+#else
+static inline int iommu_dt_hwdom_protect(struct domain *d,
+                                         const struct dt_device_node *np)
+{
+    return 0;
+}
+#endif
+
 #endif /* __ARCH_ARM_IOMMU_H__ */
 
 /*

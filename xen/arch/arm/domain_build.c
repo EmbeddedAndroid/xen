@@ -1832,6 +1832,14 @@ static int __init handle_node(struct domain *d, struct kernel_info *kinfo,
     if ( res)
         return res;
 
+    /* An IOMMU reaching here is one Xen does not drive */
+    if ( device_get_class(node) == DEVICE_IOMMU )
+    {
+        res = iommu_dt_hwdom_protect(d, node);
+        if ( res < 0 )
+            return res;
+    }
+
     /*
      * The property "name" is used to have a different name on older FDT
      * version. We want to keep the name retrieved during the tree
