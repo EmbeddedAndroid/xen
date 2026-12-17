@@ -17,7 +17,9 @@ SMMU it probes and:
    0x... belongs to the secure firmware, not mapped"), so no domain gets
    an SMR for them;
  - leaves those specifiers out of the master's "iommus" in the hardware
-   domain's device tree, dropping the property when none remain;
+   domain's device tree, dropping the property when none remain, unless
+   the master is marked "iommu-protected" (the hwdom's IOMMU driver
+   programs no stream match for such a stream and needs it listed);
  - panics if it cannot fence the slice (not at the top of the ranges,
    firmware VMIDs not above Xen's) or does not drive that SMMU at all.
 

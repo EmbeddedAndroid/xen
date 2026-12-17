@@ -478,7 +478,11 @@ static int __init handle_linux_pci_domain(struct kernel_info *kinfo,
 
 /*
  * Write a master's "iommus" without the specifiers no domain may have,
- * leaving it out when none remain. Copied unchanged if it cannot be parsed.
+ * leaving it out when none remain. Copied unchanged if it cannot be parsed,
+ * or if the node is marked "iommu-protected": the hwdom's IOMMU driver
+ * then programs no stream match for it and only needs the stream to know
+ * that the device sits behind an IOMMU. Xen's SMR filter still refuses
+ * the hwdom any match on the secure firmware's streams.
  */
 static int __init write_iommus_property(struct kernel_info *kinfo,
                                         const struct dt_device_node *node,
@@ -489,6 +493,9 @@ static int __init write_iommus_property(struct kernel_info *kinfo,
     struct dt_phandle_args args;
     __be32 *buf;
     int res;
+
+    if ( dt_property_read_bool(node, "iommu-protected") )
+        return fdt_property(kinfo->fdt, prop->name, prop->value, prop->length);
 
     buf = xmalloc_array(__be32, ncells);
     if ( !buf )
@@ -547,7 +554,8 @@ static int __init write_properties(struct domain *d, struct kernel_info *kinfo,
      * are kept: the hwdom gets the IOMMU node itself (see
      * make_iommu_node()), so the binding stays complete, and
      * drivers read their stream IDs from it. Streams no domain may have
-     * are left out of "iommus" (see write_iommus_property()).
+     * are left out of "iommus" unless the node is marked
+     * "iommu-protected" (see write_iommus_property()).
      */
 
     dt_for_each_property_node (node, prop)
