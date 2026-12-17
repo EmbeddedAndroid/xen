@@ -321,6 +321,27 @@ with the following properties:
     passed through. This option is the default if this property is missing
     and the user does not provide the device partial device tree for the domain.
 
+- xen,tee
+
+    A string property giving the domain access to the TEE mediator Xen
+    uses (the "tee" command line parameter).
+
+    - "none"
+    No TEE access. This is the default value.
+
+    - "ffa"
+    The domain is an FF-A endpoint, with the FF-A mediator.
+
+    - "optee"
+    The domain talks to OP-TEE through the OP-TEE mediator.
+
+    Any other value, or a mediator Xen does not use, stops the boot.
+
+    The property also applies to the hardware domain created from such a
+    node, which unlike dom0 gets no TEE mediator without it. For "optee"
+    the domain finds OP-TEE through a /firmware/optee node, which Xen does
+    not generate: give one in the domain's partial device tree.
+
 - xen,sci_type
 
     A string property specifying an ARM SCI type for the guest.

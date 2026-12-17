@@ -360,6 +360,33 @@ domu_dt_v8r_el1_msa_parse(const struct dt_device_node *node,
     return -EINVAL;
 }
 
+static int __init domu_dt_tee_parse(const struct dt_device_node *node,
+                                    struct xen_domctl_createdomain *d_cfg)
+{
+    const char *name;
+
+    d_cfg->arch.tee_type = XEN_DOMCTL_CONFIG_TEE_NONE;
+
+    if ( !dt_find_property(node, "xen,tee", NULL) )
+        return 0;
+
+    if ( dt_property_read_string(node, "xen,tee", &name) )
+        return -EINVAL;
+
+    if ( !strcmp(name, "ffa") )
+        d_cfg->arch.tee_type = XEN_DOMCTL_CONFIG_TEE_FFA;
+    else if ( !strcmp(name, "optee") )
+        d_cfg->arch.tee_type = XEN_DOMCTL_CONFIG_TEE_OPTEE;
+    else if ( strcmp(name, "none") )
+    {
+        printk(XENLOG_ERR "xen,tee is not valid (%s) for domain %s\n",
+               name, dt_node_name(node));
+        return -EINVAL;
+    }
+
+    return 0;
+}
+
 int __init arch_parse_dom0less_node(struct dt_device_node *node,
                                     struct boot_domain *bd)
 {
@@ -372,6 +399,9 @@ int __init arch_parse_dom0less_node(struct dt_device_node *node,
 
     if ( domu_dt_sci_parse(node, d_cfg) )
         panic("Error getting SCI configuration\n");
+
+    if ( domu_dt_tee_parse(node, d_cfg) )
+        panic("Error getting TEE configuration\n");
 
     if ( domu_dt_v8r_el1_msa_parse(node, d_cfg, flags) )
         panic("Error getting v8r_el1_msa configuration\n");
