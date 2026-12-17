@@ -67,6 +67,7 @@
 #include <xen/init.h>
 #include <xen/lib.h>
 #include <xen/mm.h>
+#include <xen/param.h>
 #include <xen/sched.h>
 #include <xen/sizes.h>
 #include <xen/timer.h>
@@ -799,6 +800,40 @@ err_no_fw:
     printk(XENLOG_WARNING "ARM FF-A No firmware support\n");
 
     return false;
+}
+
+/*
+ * OP-TEE blocking call OPTEE_FFA_SET_DEVICE_OWNER (plat-qcom): the device
+ * services (PAS, camera security, device permissions) open only for the
+ * endpoint it names, endpoint 0 until then. Only Xen sends as endpoint 0.
+ */
+#define OPTEE_FFA_SET_DEVICE_OWNER      10
+
+static bool __initdata opt_ffa_device_owner;
+boolean_param("ffa-device-owner", opt_ffa_device_owner);
+
+void __init ffa_name_device_owner(const struct domain *d)
+{
+    struct arm_smccc_1_2_regs req = {
+        .a3 = OPTEE_FFA_SET_DEVICE_OWNER,
+        .a4 = ffa_get_vm_id(d),
+    };
+    struct arm_smccc_1_2_regs resp;
+    int ret;
+
+    if ( !opt_ffa_device_owner || !d->arch.tee ||
+         tee_get_type() != XEN_DOMCTL_CONFIG_TEE_FFA )
+        return;
+
+    ret = ffa_spmc_direct_req(&req, &resp);
+    if ( ret )
+        printk(XENLOG_WARNING "%pd: ffa: device owner not named: %d\n", d, ret);
+    else if ( resp.a3 )
+        printk(XENLOG_WARNING "%pd: ffa: secure world refused device owner %#lx: %#lx\n",
+               d, req.a4, resp.a3 & GENMASK(31, 0));
+    else
+        printk(XENLOG_INFO "%pd: ffa: device owner for the secure world, endpoint %#lx\n",
+               d, req.a4);
 }
 
 /*

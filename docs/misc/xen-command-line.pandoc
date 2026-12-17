@@ -1228,6 +1228,17 @@ Extended regions are ranges of unused address space exposed to the guest
 as "safe to use" for special memory mappings. Disable if your board
 device tree is incomplete.
 
+### ffa-device-owner (Arm)
+> `= <boolean>`
+
+> Default: `false`
+
+Name the hardware domain to OP-TEE as the owner of the devices
+(OPTEE_FFA_SET_DEVICE_OWNER, Qualcomm platforms), so that OP-TEE opens its
+device services (PAS, camera security, device permissions) to that domain
+only. Needs the FF-A mediator and an OP-TEE built with
+CFG_QCOM_DEVICE_OWNER, which serves no domain until it is named.
+
 ### flask
 > `= permissive | enforcing | late | disabled`
 

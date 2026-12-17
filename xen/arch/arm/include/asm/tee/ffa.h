@@ -16,6 +16,8 @@
 #include <asm/smccc.h>
 #include <asm/types.h>
 
+struct domain;
+
 /* FF-A Function ID range (AArch32 function number field) as of FF-A v1.2 */
 #define FFA_FNUM_MIN_VALUE              _AC(0x60,U)
 #define FFA_FNUM_MAX_VALUE              _AC(0x8E,U)
@@ -32,6 +34,7 @@ static inline bool is_ffa_fid(uint32_t fid)
 
 int ffa_spmc_direct_req(struct arm_smccc_1_2_regs *req,
                         struct arm_smccc_1_2_regs *resp);
+void ffa_name_device_owner(const struct domain *d);
 #else
 #define FFA_NR_FUNCS    0
 
@@ -40,6 +43,8 @@ static inline int ffa_spmc_direct_req(struct arm_smccc_1_2_regs *req,
 {
     return -EOPNOTSUPP;
 }
+
+static inline void ffa_name_device_owner(const struct domain *d) {}
 #endif
 
 #endif /*__ASM_ARM_TEE_FFA_H__*/

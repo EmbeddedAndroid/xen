@@ -28,6 +28,7 @@
 #include <asm/device.h>
 #include <asm/gic.h>
 #include <asm/setup.h>
+#include <asm/tee/ffa.h>
 #include <asm/tee/tee.h>
 #include <asm/pci.h>
 #include <asm/firmware/sci.h>
@@ -2194,6 +2195,7 @@ int __init construct_hwdom(struct kernel_info *kinfo,
     int rc;
 
     iommu_hwdom_init(d);
+    ffa_name_device_owner(d);
 
     set_domain_type(d, kinfo);
 
