@@ -33,6 +33,7 @@
 static int __init fw_smmu_info(unsigned int inst, unsigned int entry,
                                uint32_t out[4])
 {
+#ifdef CONFIG_FFA
     struct arm_smccc_1_2_regs req = {
         .a3 = OPTEE_FFA_FW_SMMU_INFO,
         .a4 = OPTEE_FFA_FW_SMMU_INFO_V1,
@@ -62,6 +63,9 @@ static int __init fw_smmu_info(unsigned int inst, unsigned int entry,
     out[3] = resp.a7;
 
     return 0;
+#else
+    return -EOPNOTSUPP;
+#endif
 }
 
 static int __init fw_smmu_read(unsigned int inst, struct smmu_fw_slice *s)

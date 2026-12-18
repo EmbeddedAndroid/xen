@@ -94,7 +94,13 @@ static register_t smmu_pt_hw_read(void __iomem *a, enum dabt_size size)
     case DABT_WORD:
         return readl_relaxed(a);
     default:
+#ifdef CONFIG_ARM_64
         return readq_relaxed(a);
+#else
+        /* An AArch32 access with a valid syndrome is at most a word */
+        ASSERT_UNREACHABLE();
+        return 0;
+#endif
     }
 }
 
@@ -113,7 +119,11 @@ static void smmu_pt_hw_write(void __iomem *a, enum dabt_size size,
         writel_relaxed(r, a);
         break;
     default:
+#ifdef CONFIG_ARM_64
         writeq_relaxed(r, a);
+#else
+        ASSERT_UNREACHABLE();
+#endif
         break;
     }
 }

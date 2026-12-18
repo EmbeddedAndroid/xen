@@ -16,6 +16,7 @@
 #include <asm/smccc.h>
 #include <asm/types.h>
 
+struct arm_smccc_1_2_regs;
 struct domain;
 
 /* FF-A Function ID range (AArch32 function number field) as of FF-A v1.2 */
