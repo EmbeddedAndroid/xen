@@ -92,9 +92,12 @@ struct page_info *p2m_get_page_from_gfn(struct domain *d, gfn_t gfn,
         return NULL;
     }
 
+    if ( !get_page(page, d) )
+        page = NULL;
+
     p2m_read_unlock(p2m);
 
-    return get_page(page, d) ? page : NULL;
+    return page;
 }
 
 int guest_physmap_mark_populate_on_demand(struct domain *d,
@@ -494,6 +497,8 @@ struct page_info *get_page_from_gva(struct vcpu *v, vaddr_t va,
     struct p2m_domain *p2m = p2m_get_hostp2m(d);
     struct page_info *page = NULL;
     paddr_t maddr = 0;
+    paddr_t ipa;
+    unsigned int s1_perms;
     uint64_t par;
     mfn_t mfn;
     p2m_type_t t;
@@ -507,11 +512,27 @@ struct page_info *get_page_from_gva(struct vcpu *v, vaddr_t va,
 
     /*
      * The lock is here to protect us against the break-before-make
-     * sequence used when updating the entry.
+     * sequence used when updating the entry. The reference is taken
+     * under it so that a caller removing the entry knows no new
+     * reference can come through it once it holds the lock.
      */
     p2m_read_lock(p2m);
     par = gvirt_to_maddr(va, &maddr, flags);
+    if ( !par )
+    {
+        mfn = maddr_to_mfn(maddr);
+        if ( mfn_valid(mfn) && get_page(mfn_to_page(mfn), d) )
+            page = mfn_to_page(mfn);
+    }
     p2m_read_unlock(p2m);
+
+    if ( !par )
+    {
+        if ( !page )
+            dprintk(XENLOG_G_DEBUG, "%pv: Failing to acquire the MFN %#"PRI_mfn"\n",
+                    v, mfn_x(mfn));
+        return page;
+    }
 
     /*
      * gvirt_to_maddr may fail if the entry does not have the valid bit
@@ -531,66 +552,44 @@ struct page_info *get_page_from_gva(struct vcpu *v, vaddr_t va,
      * TODO: Use the fault error in PAR_EL1 to avoid pointless
      *  translation.
      */
-    if ( par )
+
+    /*
+     * When memaccess is enabled, the translation GVA to MADDR may
+     * have failed because of a permission fault.
+     */
+    if ( p2m->mem_access_enabled )
+        return p2m_mem_access_check_and_get_page(va, flags, v);
+
+    /*
+     * The software stage-1 table walk can still fail, e.g, if the
+     * GVA is not mapped.
+     */
+    if ( !guest_walk_tables(v, va, &ipa, &s1_perms) )
     {
-        paddr_t ipa;
-        unsigned int s1_perms;
-
-        /*
-         * When memaccess is enabled, the translation GVA to MADDR may
-         * have failed because of a permission fault.
-         */
-        if ( p2m->mem_access_enabled )
-            return p2m_mem_access_check_and_get_page(va, flags, v);
-
-        /*
-         * The software stage-1 table walk can still fail, e.g, if the
-         * GVA is not mapped.
-         */
-        if ( !guest_walk_tables(v, va, &ipa, &s1_perms) )
-        {
-            dprintk(XENLOG_G_DEBUG,
-                    "%pv: Failed to walk page-table va %#"PRIvaddr"\n", v, va);
-            return NULL;
-        }
-
-        mfn = p2m_lookup(d, gaddr_to_gfn(ipa), &t);
-        if ( mfn_eq(INVALID_MFN, mfn) || !p2m_is_ram(t) )
-            return NULL;
-
-        /*
-         * Check permission that are assumed by the caller. For instance
-         * in case of guestcopy, the caller assumes that the translated
-         * page can be accessed with the requested permissions. If this
-         * is not the case, we should fail.
-         *
-         * Please note that we do not check for the GV2M_EXEC
-         * permission. This is fine because the hardware-based translation
-         * instruction does not test for execute permissions.
-         */
-        if ( (flags & GV2M_WRITE) && !(s1_perms & GV2M_WRITE) )
-            return NULL;
-
-        if ( (flags & GV2M_WRITE) && t != p2m_ram_rw )
-            return NULL;
-    }
-    else
-        mfn = maddr_to_mfn(maddr);
-
-    if ( !mfn_valid(mfn) )
-    {
-        dprintk(XENLOG_G_DEBUG, "%pv: Invalid MFN %#"PRI_mfn"\n",
-                v, mfn_x(mfn));
+        dprintk(XENLOG_G_DEBUG,
+                "%pv: Failed to walk page-table va %#"PRIvaddr"\n", v, va);
         return NULL;
     }
 
-    page = mfn_to_page(mfn);
-    ASSERT(page);
+    page = p2m_get_page_from_gfn(d, gaddr_to_gfn(ipa), &t);
+    if ( !page )
+        return NULL;
 
-    if ( unlikely(!get_page(page, d)) )
+    /*
+     * Check permission that are assumed by the caller. For instance
+     * in case of guestcopy, the caller assumes that the translated
+     * page can be accessed with the requested permissions. If this
+     * is not the case, we should fail.
+     *
+     * Please note that we do not check for the GV2M_EXEC
+     * permission. This is fine because the hardware-based translation
+     * instruction does not test for execute permissions.
+     */
+    if ( !p2m_is_ram(t) ||
+         ((flags & GV2M_WRITE) &&
+          (!(s1_perms & GV2M_WRITE) || t != p2m_ram_rw)) )
     {
-        dprintk(XENLOG_G_DEBUG, "%pv: Failing to acquire the MFN %#"PRI_mfn"\n",
-                v, mfn_x(maddr_to_mfn(maddr)));
+        put_page(page);
         return NULL;
     }
 
