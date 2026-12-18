@@ -23,11 +23,13 @@
 #define GR0_ID1             0x024
 #define GR0_SMR(n)          (0x800 + ((n) << 2))
 #define GR0_S2CR(n)         (0xc00 + ((n) << 2))
+#define GR1_CBA2R           0x800
 #define GR1_CBA2R_END       0xc00
 
 #define sCR0_CLIENTPD       (1U << 0)
 #define sCR0_VMID16EN       (1U << 31)
 #define CBAR_VMID_MASK      0xffU
+#define CBA2R_VMID16_SHIFT  16
 #define CBAR_TYPE_SHIFT     16
 #define CBAR_TYPE_MASK      (3U << CBAR_TYPE_SHIFT)
 #define CBAR_TYPE_NESTED    3U
@@ -99,7 +101,11 @@ enum smmu_prot_op smmu_prot_classify(const struct smmu_prot_layout *l,
         *idx = (reg & 0x3ff) >> 2;
         if ( kept(*idx, l->nr_cb, l->nr_prot) )
             return SMMU_PROT_HIDE;
-        return reg < 0x400 && write ? SMMU_PROT_CBAR : SMMU_PROT_HW;
+        if ( !write )
+            return SMMU_PROT_HW;
+        if ( reg < 0x400 )
+            return SMMU_PROT_CBAR;
+        return reg >= GR1_CBA2R ? SMMU_PROT_CBA2R : SMMU_PROT_HW;
     }
 
     if ( reg >= GR0_SMR(0) && reg < GR0_SMR(l->nr_smr) )
@@ -150,22 +156,39 @@ uint32_t smmu_prot_scr0(uint32_t val, uint32_t hw)
     return (val & ~(sCR0_CLIENTPD | sCR0_VMID16EN)) | (hw & sCR0_VMID16EN);
 }
 
-bool smmu_prot_cbar_ok(const struct smmu_prot_layout *l, uint32_t val,
-                       const uint8_t *kept_vmids, unsigned int n)
+bool smmu_prot_vmid16(uint32_t scr0)
+{
+    return scr0 & sCR0_VMID16EN;
+}
+
+static bool vmid_ok(uint16_t vmid, const uint16_t *kept_vmids, unsigned int n)
 {
     unsigned int i;
 
+    /* VMID 0: the secure world has not programmed that bank yet */
+    for ( i = 0; i < n; i++ )
+        if ( kept_vmids[i] && vmid == kept_vmids[i] )
+            return false;
+
+    return true;
+}
+
+bool smmu_prot_cbar_ok(const struct smmu_prot_layout *l, uint32_t val,
+                       const uint16_t *kept_vmids, unsigned int n,
+                       bool vmid16)
+{
     if ( ((val & CBAR_TYPE_MASK) >> CBAR_TYPE_SHIFT) == CBAR_TYPE_NESTED &&
          ((val >> CBAR_CBNDX_SHIFT) & CBAR_CBNDX_MASK) >=
          l->nr_cb - l->nr_prot )
         return false;
 
-    /* VMID 0: the secure world has not programmed that bank yet */
-    for ( i = 0; i < n; i++ )
-        if ( kept_vmids[i] && (val & CBAR_VMID_MASK) == kept_vmids[i] )
-            return false;
+    return vmid16 || vmid_ok(val & CBAR_VMID_MASK, kept_vmids, n);
+}
 
-    return true;
+bool smmu_prot_cba2r_ok(uint32_t val, const uint16_t *kept_vmids,
+                        unsigned int n, bool vmid16)
+{
+    return !vmid16 || vmid_ok(val >> CBA2R_VMID16_SHIFT, kept_vmids, n);
 }
 
 uint32_t smmu_prot_s2cr(const struct smmu_prot_layout *l, uint32_t val)

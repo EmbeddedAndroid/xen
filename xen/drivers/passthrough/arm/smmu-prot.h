@@ -32,6 +32,7 @@ enum smmu_prot_op {
     SMMU_PROT_SMR,      /* idx = group */
     SMMU_PROT_S2CR,     /* idx = group */
     SMMU_PROT_CBAR,     /* idx = bank; a write must not alias a kept bank */
+    SMMU_PROT_CBA2R,    /* idx = bank; a write must not alias a kept bank */
 };
 
 /* False when the ID registers do not describe an SMMU (read unpowered) */
@@ -46,13 +47,20 @@ uint32_t smmu_prot_id0(const struct smmu_prot_layout *l, uint32_t hw);
 uint32_t smmu_prot_id1(const struct smmu_prot_layout *l, uint32_t hw);
 /* @hw: sCR0 as it is; VMID16EN stays as it is, CLIENTPD stays clear */
 uint32_t smmu_prot_scr0(uint32_t val, uint32_t hw);
+/* Whether the banks take their VMID from CBA2R (16-bit) rather than CBAR */
+bool smmu_prot_vmid16(uint32_t scr0);
 /*
- * Whether CBAR value @val may be written: not nested on a kept bank and
- * no VMID of a programmed kept bank (@kept_vmids, @n of them, 8-bit
- * VMIDs; 0 is a bank the secure world has not programmed yet).
+ * Whether CBAR value @val may be written: not nested on a kept bank and,
+ * with 8-bit VMIDs (@vmid16 false), no VMID of a programmed kept bank
+ * (@kept_vmids, @n of them; 0 is a bank the secure world has not
+ * programmed yet).
  */
 bool smmu_prot_cbar_ok(const struct smmu_prot_layout *l, uint32_t val,
-                       const uint8_t *kept_vmids, unsigned int n);
+                       const uint16_t *kept_vmids, unsigned int n,
+                       bool vmid16);
+/* Whether CBA2R value @val may be written: the same VMID rule, 16-bit */
+bool smmu_prot_cba2r_ok(uint32_t val, const uint16_t *kept_vmids,
+                        unsigned int n, bool vmid16);
 uint32_t smmu_prot_s2cr(const struct smmu_prot_layout *l, uint32_t val);
 /* @smr with VALID cleared if it can match one of @streams (mask << 16 | id) */
 uint32_t smmu_prot_smr(uint32_t smr, const uint32_t *streams, unsigned int n);

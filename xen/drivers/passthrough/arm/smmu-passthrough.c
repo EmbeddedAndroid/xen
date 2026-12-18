@@ -62,14 +62,23 @@ static bool smmu_pt_ready(struct smmu_pt *p)
     return p->ready;
 }
 
-/* CBAR of each kept bank, for the VMIDs the domain's banks may not take */
-static unsigned int smmu_pt_kept_vmids(struct smmu_pt *p, uint8_t *vmids)
+/*
+ * The VMID of each kept bank, which the domain's banks may not take: from
+ * CBA2R when the SMMU uses 16-bit VMIDs, else from CBAR.
+ */
+static unsigned int smmu_pt_kept_vmids(struct smmu_pt *p, uint16_t *vmids,
+                                       bool vmid16)
 {
     unsigned int i, first = p->l.nr_cb - p->l.nr_prot;
     unsigned long gr1 = 1UL << p->l.pgshift;
+    uint32_t v;
 
     for ( i = 0; i < p->l.nr_prot; i++ )
-        vmids[i] = readl_relaxed(p->base + gr1 + ((first + i) << 2));
+    {
+        v = readl_relaxed(p->base + gr1 + (vmid16 ? 0x800 : 0) +
+                          ((first + i) << 2));
+        vmids[i] = vmid16 ? v >> 16 : v & 0xff;
+    }
 
     return p->l.nr_prot;
 }
@@ -171,14 +180,16 @@ static int smmu_pt_write(struct vcpu *v, mmio_info_t *info, register_t r,
     struct smmu_pt *p = priv;
     unsigned long off = info->gpa - p->phys;
     void __iomem *a = p->base + off;
-    unsigned int idx = 0;
-    uint8_t vmids[SMMU_PROT_MAX_STREAMS];
+    unsigned int idx = 0, n;
+    uint16_t vmids[SMMU_PROT_MAX_STREAMS];
+    enum smmu_prot_op op;
+    bool vmid16, ok;
 
     if ( !smmu_pt_ready(p) )
         return 0;
 
-    switch ( smmu_prot_classify(&p->l, off, 1U << info->dabt.size, true,
-                                &idx) )
+    op = smmu_prot_classify(&p->l, off, 1U << info->dabt.size, true, &idx);
+    switch ( op )
     {
     case SMMU_PROT_ABORT:
         return 0;
@@ -190,11 +201,18 @@ static int smmu_pt_write(struct vcpu *v, mmio_info_t *info, register_t r,
         writel_relaxed(smmu_prot_scr0(r, readl_relaxed(a)), a);
         break;
     case SMMU_PROT_CBAR:
-        if ( smmu_prot_cbar_ok(&p->l, r, vmids, smmu_pt_kept_vmids(p, vmids)) )
+    case SMMU_PROT_CBA2R:
+        vmid16 = smmu_prot_vmid16(readl_relaxed(p->base));
+        n = smmu_pt_kept_vmids(p, vmids, vmid16);
+        ok = op == SMMU_PROT_CBAR
+             ? smmu_prot_cbar_ok(&p->l, r, vmids, n, vmid16)
+             : smmu_prot_cba2r_ok(r, vmids, n, vmid16);
+        if ( ok )
             writel_relaxed(r, a);
         else
-            gprintk(XENLOG_WARNING, "SMMU %#"PRIpaddr": CBAR %u = %#x would alias a kept bank, dropped\n",
-                    p->phys, idx, (uint32_t)r);
+            gprintk(XENLOG_WARNING, "SMMU %#"PRIpaddr": %s %u = %#x would alias a kept bank, dropped\n",
+                    p->phys, op == SMMU_PROT_CBAR ? "CBAR" : "CBA2R", idx,
+                    (uint32_t)r);
         break;
     case SMMU_PROT_SMR:
         /* It reads back what is in effect */
