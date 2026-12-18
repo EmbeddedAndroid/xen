@@ -98,9 +98,13 @@
 
 /*
  * Lending moves whole buffers out of the lender's reach, such as the
- * firmware carve-outs of co-processors, so it takes larger regions.
+ * firmware carve-outs of co-processors, so it takes larger regions. The
+ * hardware domain also lends each of its protected memory pools in one
+ * piece, the largest being 256MB; other domains keep the lower limit, as
+ * the page records of each lend are Xen memory.
  */
 #define FFA_MAX_LEND_PAGE_COUNT         (SZ_128M / FFA_PAGE_SIZE)
+#define FFA_MAX_HWDOM_LEND_PAGE_COUNT   (SZ_256M / FFA_PAGE_SIZE)
 
 /*
  * Limits the number of shared buffers that guest can have at once. This

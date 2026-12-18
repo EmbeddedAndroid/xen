@@ -383,9 +383,12 @@ static struct ffa_shm_mem *alloc_ffa_shm_mem(struct domain *d,
 {
     struct ffa_ctx *ctx = d->arch.tee;
     struct ffa_shm_mem *shm;
+    unsigned int max_count = FFA_MAX_SHM_PAGE_COUNT;
 
-    if ( page_count > (lend ? FFA_MAX_LEND_PAGE_COUNT
-                            : FFA_MAX_SHM_PAGE_COUNT) )
+    if ( lend )
+        max_count = is_hardware_domain(d) ? FFA_MAX_HWDOM_LEND_PAGE_COUNT
+                                          : FFA_MAX_LEND_PAGE_COUNT;
+    if ( page_count > max_count )
         return NULL;
     if ( !inc_ctx_shm_count(d, ctx) )
         return NULL;

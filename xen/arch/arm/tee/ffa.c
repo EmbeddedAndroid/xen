@@ -40,7 +40,7 @@
  *     SPMC accepts their reclaim
  *   - normal RAM of the lender, or reserved memory a direct-mapped hardware
  *     domain has 1:1
- *   - at most 128 MB large memory regions
+ *   - at most 128 MB large memory regions, 256 MB for the hardware domain
  * o FFA_MSG_SEND_DIRECT_REQ:
  *   - only supported from a VM to an SP
  * o FFA_NOTIFICATION_*:
