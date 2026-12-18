@@ -242,6 +242,106 @@ fail:
     return false;
 }
 
+static bool __init bank_adjacent(const struct membanks *mem, paddr_t start,
+                                 paddr_t size)
+{
+    unsigned int i;
+
+    for ( i = 0; i < mem->nr_banks; i++ )
+        if ( start + size == mem->bank[i].start ||
+             start == mem->bank[i].start + mem->bank[i].size )
+            return true;
+
+    return false;
+}
+
+/*
+ * Grow the banks below 4GB with the free blocks next to them that are too
+ * small to be banks of their own, such as the rest of a 128MB block that
+ * holds a small reserved region. Blocks that touch no bank yet are held
+ * back and tried again after each merge, as the allocator does not return
+ * them in address order; every block is taken once, largest first.
+ */
+static void __init extend_low_banks(struct domain *d,
+                                    struct kernel_info *kinfo,
+                                    unsigned int bitsize,
+                                    unsigned int max_order,
+                                    unsigned int min_order)
+{
+    struct membanks *mem = kernel_info_get_mem(kinfo);
+    struct {
+        struct page_info *pg;
+        unsigned int order;
+    } held[32];
+    unsigned int nr = 0, order = max_order, i, o;
+    paddr_t held_size = 0;
+
+    while ( order >= min_order )
+    {
+        struct page_info *pg;
+        bool merged = false;
+
+        /* Held blocks count in the domain's pages until they are freed. */
+        if ( pfn_to_paddr(1UL << order) + held_size > kinfo->unassigned_mem )
+        {
+            order--;
+            continue;
+        }
+
+        pg = alloc_domheap_pages(d, order, MEMF_bits(bitsize));
+        if ( !pg )
+        {
+            order--;
+            continue;
+        }
+
+        if ( bank_adjacent(mem, page_to_maddr(pg),
+                           pfn_to_paddr(1UL << order)) )
+        {
+            if ( !insert_11_bank(d, kinfo, pg, order) )
+                break;
+            merged = true;
+        }
+        else if ( nr < ARRAY_SIZE(held) )
+        {
+            held[nr].pg = pg;
+            held[nr++].order = order;
+            held_size += pfn_to_paddr(1UL << order);
+        }
+        else
+        {
+            printk(XENLOG_WARNING
+                   "%pd: more than %zu small free blocks below 4GB, not all used\n",
+                   d, ARRAY_SIZE(held));
+            free_domheap_pages(pg, order);
+            break;
+        }
+
+        while ( merged )
+        {
+            merged = false;
+            for ( i = 0; i < nr; i++ )
+            {
+                if ( !bank_adjacent(mem, page_to_maddr(held[i].pg),
+                                    pfn_to_paddr(1UL << held[i].order)) )
+                    continue;
+                pg = held[i].pg;
+                o = held[i].order;
+                held[i] = held[--nr];
+                held_size -= pfn_to_paddr(1UL << o);
+                if ( !insert_11_bank(d, kinfo, pg, o) )
+                    goto out;
+                merged = true;
+                break;
+            }
+        }
+    }
+
+ out:
+    for ( i = 0; i < nr; i++ )
+        free_domheap_pages(held[i].pg, held[i].order);
+}
+
 /*
  * This is all pretty horrible.
  *
@@ -373,6 +473,8 @@ static void __init allocate_memory_11(struct domain *d,
 
             if ( lowmem && order < min_low_order)
             {
+                extend_low_banks(d, kinfo, lowmem_bitsize, min_low_order - 1,
+                                 min_order);
                 D11PRINT("Failed at min_low_order, allow high allocations\n");
                 order = get_allocation_size(kinfo->unassigned_mem);
                 lowmem = false;
@@ -393,6 +495,8 @@ static void __init allocate_memory_11(struct domain *d,
 
             if ( lowmem )
             {
+                extend_low_banks(d, kinfo, lowmem_bitsize, min_low_order - 1,
+                                 min_order);
                 D11PRINT("Allocation below bank 0, allow high allocations\n");
                 order = get_allocation_size(kinfo->unassigned_mem);
                 lowmem = false;
