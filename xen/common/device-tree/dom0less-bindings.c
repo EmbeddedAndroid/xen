@@ -64,11 +64,6 @@ int __init parse_dom0less_node(struct dt_device_node *node,
 
     if ( dt_find_property(node, "xen,static-mem", NULL) )
     {
-        /* construct_hwdom allocates the hardware domain's memory itself */
-        if ( *flags & CDF_hardware )
-            panic("xen,static-mem is not supported for the hardware domain %s\n",
-                  dt_node_name(node));
-
         if ( llc_coloring_enabled )
             panic("LLC coloring and static memory are incompatible\n");
 
@@ -83,6 +78,12 @@ int __init parse_dom0less_node(struct dt_device_node *node,
 
         *flags |= CDF_directmap;
     }
+
+    /* The hardware domain keeps the host memory map */
+    if ( (*flags & CDF_hardware) && (*flags & CDF_staticmem) &&
+         !(*flags & CDF_directmap) )
+        panic("xen,static-mem needs direct-map for the hardware domain %s\n",
+              dt_node_name(node));
 
     if ( !dt_property_read_u32(node, "cpus", &d_cfg->max_vcpus) )
         panic("Missing property 'cpus' for domain %s\n",
