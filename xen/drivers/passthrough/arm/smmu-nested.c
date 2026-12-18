@@ -28,6 +28,7 @@
 #define S2CR_EXIDVALID      (1U << 10)
 #define S2CR_PRIVCFG_MASK   (3U << 24)
 #define S2CR_INSTCFG_MASK   (3U << 26)
+#define S2CR_INSTCFG_DATA   (2U << 26)
 
 #define CBAR_TYPE_NESTED    (3U << 16)
 #define CBAR_CBNDX_SHIFT    8
@@ -146,13 +147,19 @@ uint32_t smmu_nested_id1(uint32_t hw, unsigned int nr_cb)
 uint32_t smmu_nested_s2cr(uint32_t val, unsigned int nr_cb,
                           unsigned int s2_cb)
 {
-    uint32_t keep = val & (S2CR_PRIVCFG_MASK | S2CR_INSTCFG_MASK);
+    /*
+     * Xen's stage 2 maps the hardware domain's reserved memory execute-never
+     * (p2m_mmio_direct_c), and a co-processor booting from its carveout
+     * fetches its code through it: such fetches must count as data.
+     */
+    uint32_t keep = (val & S2CR_PRIVCFG_MASK) | S2CR_INSTCFG_DATA;
 
     switch ( (val & S2CR_TYPE_MASK) >> S2CR_TYPE_SHIFT )
     {
     case S2CR_TYPE_TRANS:
         if ( (val & S2CR_CBNDX_MASK) < nr_cb )
-            return val & ~S2CR_EXIDVALID;
+            return (val & ~(S2CR_EXIDVALID | S2CR_INSTCFG_MASK)) |
+                   S2CR_INSTCFG_DATA;
         break;
     case S2CR_TYPE_BYPASS:
         return keep | (S2CR_TYPE_TRANS << S2CR_TYPE_SHIFT) |

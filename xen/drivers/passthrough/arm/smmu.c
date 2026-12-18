@@ -3284,8 +3284,8 @@ static int arm_smmu_hwdom_mmio_write(struct vcpu *v, mmio_info_t *info,
 		break;
 	case SMMU_NESTED_S2CR:
 		/*
-		 * It reads back what it wrote, as long as that is in effect:
-		 * Linux probes for firmware that turns bypass into fault.
+		 * It reads back what it wrote unless Xen turned that into a
+		 * fault: Linux probes for firmware that turns bypass into fault.
 		 */
 		hw = smmu_nested_s2cr(val, smmu->hwdom_nr_cb,
 				      arm_smmu_hwdom_s2_cbndx(h));
