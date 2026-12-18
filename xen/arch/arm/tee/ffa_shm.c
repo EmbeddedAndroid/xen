@@ -221,6 +221,28 @@ static int lend_map(struct domain *d, struct ffa_shm_mem *shm, bool map)
 }
 
 /*
+ * A lent page must have no reference besides its allocation and ours: a
+ * foreign or grant mapping in another domain's p2m would keep the page
+ * readable there, and Xen would keep writing to a page it holds for the
+ * lender. Checked once the pages are out of the lender's p2m: references
+ * are taken under the p2m lock, so none can be added through it after
+ * that. Reserved memory of a direct-mapped hwdom has no page references.
+ */
+static bool lend_pages_referenced(const struct ffa_shm_mem *shm)
+{
+    unsigned int n;
+
+    if ( shm->lend_type != p2m_ram_rw )
+        return false;
+
+    for ( n = 0; n < shm->page_count; n++ )
+        if ( (ACCESS_ONCE(shm->pages[n]->count_info) & PGC_count_mask) != 2 )
+            return true;
+
+    return false;
+}
+
+/*
  * Gets all page and assigns them to the supplied shared memory object. If
  * this function fails then the caller is still expected to call
  * put_shm_pages() as a cleanup.
@@ -805,6 +827,14 @@ void ffa_handle_mem_share(struct cpu_user_regs *regs, bool lend)
     /* The lender loses access before the borrower can retrieve the pages */
     if ( lend && lend_map(d, shm, false) )
     {
+        ret = FFA_RET_DENIED;
+        goto out;
+    }
+    if ( lend && lend_pages_referenced(shm) )
+    {
+        gprintk(XENLOG_WARNING, "ffa: lent pages are mapped by another domain or in use by Xen\n");
+        if ( lend_map(d, shm, true) )
+            printk(XENLOG_G_ERR "%pd: ffa: lost pages of a refused lend\n", d);
         ret = FFA_RET_DENIED;
         goto out;
     }
