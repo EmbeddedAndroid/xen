@@ -6,9 +6,12 @@
  * Based on Linux drivers/tty/serial/qcom_geni_serial.c (v6.18) and U-Boot
  * drivers/serial/serial_msm_geni.c (v2025.10). No public manual exists.
  *
- * The driver runs the engine in FIFO mode with one character per FIFO word
- * and one TX transfer per character: a GENI TX transfer has a fixed length,
- * so characters cannot be added to a running transfer as with other UARTs.
+ * The driver runs the engine in FIFO mode with one character per FIFO word.
+ * A GENI TX transfer has a fixed length, so characters cannot be added to a
+ * running transfer as with other UARTs: putc collects up to
+ * GENI_TX_BATCH characters and a transfer sends them, started when the
+ * batch is full or on flush. Once interrupts are up, the end of a transfer
+ * (M_CMD_DONE) sends the next batch from the serial core's buffer.
  * The firmware is expected to have set up the clock, baud rate and word
  * length of the engine.
  *
@@ -23,6 +26,7 @@
 #include <xen/irq.h>
 #include <xen/mm.h>
 #include <xen/serial.h>
+#include <xen/time.h>
 #include <asm/device.h>
 #include <asm/io.h>
 
@@ -74,7 +78,13 @@
 #define GENI_PACKING_CFG0_8BIT          0xf
 /* TX watermark in FIFO words (Linux and U-Boot DEF_TX_WM) */
 #define GENI_TX_WATERMARK               2
+/*
+ * Characters per transfer, one per FIFO word: the room above the watermark
+ * in Linux's default FIFO depth (DEF_FIFO_DEPTH_WORDS - DEF_TX_WM).
+ */
+#define GENI_TX_BATCH                   14
 
+/* Also the deadline of a transfer: GENI_TX_BATCH characters at >= 9600 baud */
 #define GENI_POLL_TIMEOUT_US    20000U
 #define GENI_POLL_STEP_US       10U
 
@@ -82,6 +92,10 @@ static struct geni_uart {
     unsigned int irq;
     void __iomem *regs;
     struct irqaction irqaction;
+    /* Written under the TX lock */
+    unsigned int tx_count;
+    char tx_chars[GENI_TX_BATCH];
+    s_time_t tx_deadline;
 } geni_com;
 
 static uint32_t geni_read(const struct geni_uart *uart, unsigned int off)
@@ -118,9 +132,9 @@ static void geni_abort_tx(const struct geni_uart *uart)
     geni_write(uart, SE_GENI_M_IRQ_CLEAR, M_CMD_ABORT_EN | M_CMD_DONE_EN);
 }
 
-static void geni_arm_tx(const struct geni_uart *uart)
+static void geni_arm_tx(const struct geni_uart *uart, unsigned int len)
 {
-    geni_write(uart, SE_UART_TX_TRANS_LEN, 1);
+    geni_write(uart, SE_UART_TX_TRANS_LEN, len);
     geni_write(uart, SE_GENI_M_CMD0, UART_START_TX << M_OPCODE_SHIFT);
 }
 
@@ -163,6 +177,11 @@ static void geni_uart_interrupt(int irq, void *data)
     uint32_t m_status = geni_read(uart, SE_GENI_M_IRQ_STATUS);
     uint32_t s_status = geni_read(uart, SE_GENI_S_IRQ_STATUS);
 
+    /*
+     * Only the bits acted on here: an abort under the TX lock on another
+     * CPU polls for its own.
+     */
+    m_status &= M_RX_FIFO_WATERMARK_EN | M_RX_FIFO_LAST_EN | M_CMD_DONE_EN;
     geni_write(uart, SE_GENI_M_IRQ_CLEAR, m_status);
     geni_write(uart, SE_GENI_S_IRQ_CLEAR, s_status);
 
@@ -170,6 +189,9 @@ static void geni_uart_interrupt(int irq, void *data)
     if ( s_status & (S_RX_FIFO_WATERMARK_EN | S_RX_FIFO_LAST_EN) )
         while ( geni_read(uart, SE_GENI_RX_FIFO_STATUS) & RX_FIFO_WC )
             serial_rx_interrupt(port);
+
+    if ( m_status & M_CMD_DONE_EN )
+        serial_tx_interrupt(port);
 }
 
 static void __init geni_uart_init_postirq(struct serial_port *port)
@@ -190,24 +212,76 @@ static void __init geni_uart_init_postirq(struct serial_port *port)
     geni_write(uart, SE_GENI_S_IRQ_EN,
                S_RX_FIFO_WATERMARK_EN | S_RX_FIFO_LAST_EN);
     geni_write(uart, SE_GENI_M_IRQ_EN,
-               M_RX_FIFO_WATERMARK_EN | M_RX_FIFO_LAST_EN);
+               M_RX_FIFO_WATERMARK_EN | M_RX_FIFO_LAST_EN | M_CMD_DONE_EN);
     geni_start_rx(uart);
+
+    serial_async_transmit(port);
 }
 
-/* One transfer per character, as U-Boot's msm_serial_putc() */
+/*
+ * Send the collected characters as one transfer. A transfer still running
+ * here is past its deadline (see tx_ready) and is aborted, its characters
+ * lost, as is the batch if the FIFO never takes it. Only an engine that
+ * stops ending transfers leaves no CMD_DONE to come: then the serial
+ * core's buffer waits for the console to go synchronous.
+ */
+static void geni_send(struct geni_uart *uart)
+{
+    unsigned int i, n = uart->tx_count;
+
+    /* Cleared first, so a CPU stopped in here leaves tx_ready room. */
+    write_atomic(&uart->tx_count, 0);
+
+    if ( geni_read(uart, SE_GENI_STATUS) & M_GENI_CMD_ACTIVE )
+        geni_abort_tx(uart);
+    geni_write(uart, SE_GENI_M_IRQ_CLEAR,
+               M_CMD_DONE_EN | M_TX_FIFO_WATERMARK_EN);
+
+    write_atomic(&uart->tx_deadline, NOW() + MICROSECS(GENI_POLL_TIMEOUT_US));
+    geni_arm_tx(uart, n);
+
+    if ( geni_poll_bit(uart, SE_GENI_M_IRQ_STATUS, M_TX_FIFO_WATERMARK_EN,
+                       true) )
+    {
+        for ( i = 0; i < n; i++ )
+            geni_write(uart, SE_GENI_TX_FIFOn,
+                       (unsigned char)uart->tx_chars[i]);
+    }
+    else
+        geni_abort_tx(uart);
+    geni_write(uart, SE_GENI_M_IRQ_CLEAR, M_TX_FIFO_WATERMARK_EN);
+}
+
+/*
+ * No room while a transfer runs, until its deadline. Also called without
+ * the TX lock (serial_tx_interrupt), so it only reads.
+ */
+static int geni_uart_tx_ready(struct serial_port *port)
+{
+    struct geni_uart *uart = port->uart;
+
+    if ( (geni_read(uart, SE_GENI_STATUS) & M_GENI_CMD_ACTIVE) &&
+         NOW() < read_atomic(&uart->tx_deadline) )
+        return 0;
+
+    return GENI_TX_BATCH - read_atomic(&uart->tx_count);
+}
+
 static void geni_uart_putc(struct serial_port *port, char c)
 {
     struct geni_uart *uart = port->uart;
 
-    geni_arm_tx(uart);
-    geni_poll_bit(uart, SE_GENI_M_IRQ_STATUS, M_TX_FIFO_WATERMARK_EN, true);
-    geni_write(uart, SE_GENI_TX_FIFOn, (unsigned char)c);
-    geni_write(uart, SE_GENI_M_IRQ_CLEAR, M_TX_FIFO_WATERMARK_EN);
+    uart->tx_chars[uart->tx_count++] = c;
+    if ( uart->tx_count == GENI_TX_BATCH )
+        geni_send(uart);
+}
 
-    if ( !geni_poll_bit(uart, SE_GENI_M_IRQ_STATUS, M_CMD_DONE_EN, true) )
-        geni_abort_tx(uart);
-    geni_write(uart, SE_GENI_M_IRQ_CLEAR,
-               M_CMD_DONE_EN | M_TX_FIFO_WATERMARK_EN);
+static void geni_uart_flush(struct serial_port *port)
+{
+    struct geni_uart *uart = port->uart;
+
+    if ( uart->tx_count )
+        geni_send(uart);
 }
 
 static int geni_uart_getc(struct serial_port *port, char *pc)
@@ -233,7 +307,9 @@ static int __init geni_uart_irq(struct serial_port *port)
 static struct uart_driver __read_mostly geni_uart_driver = {
     .init_preirq = geni_uart_init_preirq,
     .init_postirq = geni_uart_init_postirq,
+    .tx_ready = geni_uart_tx_ready,
     .putc = geni_uart_putc,
+    .flush = geni_uart_flush,
     .getc = geni_uart_getc,
     .irq = geni_uart_irq,
 };
