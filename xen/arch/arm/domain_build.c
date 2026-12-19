@@ -2058,6 +2058,61 @@ static int __init handle_node(struct domain *d, struct kernel_info *kinfo,
     return res;
 }
 
+/*
+ * A node with "secure-status" okay (or ok) and "status" disabled describes
+ * registers only the secure world may touch, often inside another device's
+ * ranges. Take them away from the hwdom once everything else is mapped.
+ */
+static int __init hwdom_fence_secure_only(struct domain *d)
+{
+    const struct dt_device_node *node;
+
+    dt_for_each_device_node ( dt_host, node )
+    {
+        const char *status;
+        unsigned int i;
+
+        if ( dt_device_is_available(node) ||
+             dt_property_read_string(node, "secure-status", &status) ||
+             (strcmp(status, "okay") && strcmp(status, "ok")) )
+            continue;
+
+        /* Same rule as handle_device: a bus-local reg is not MMIO */
+        if ( !dt_device_reg_is_cpu_address(node) )
+            continue;
+
+        for ( i = 0; i < dt_number_of_address(node); i++ )
+        {
+            paddr_t addr, size;
+            unsigned long s, e;
+            int res = dt_device_get_paddr(node, i, &addr, &size);
+
+            if ( res )
+                return res;
+            if ( !size )
+                continue;
+
+            s = paddr_to_pfn(addr);
+            e = paddr_to_pfn(PAGE_ALIGN(addr + size) - 1);
+            res = iomem_deny_access(d, s, e);
+            if ( !res )
+                res = unmap_mmio_regions(d, _gfn(s), e - s + 1, _mfn(s));
+            if ( res )
+            {
+                printk(XENLOG_ERR "%pd: cannot fence secure-only MMIO [%#"PRIpaddr"-%#"PRIpaddr"] (%s): %d\n",
+                       d, pfn_to_paddr(s), pfn_to_paddr(e + 1) - 1,
+                       dt_node_full_name(node), res);
+                return res;
+            }
+            printk("%pd: secure-only MMIO [%#"PRIpaddr"-%#"PRIpaddr"] (%s)\n",
+                   d, pfn_to_paddr(s), pfn_to_paddr(e + 1) - 1,
+                   dt_node_full_name(node));
+        }
+    }
+
+    return 0;
+}
+
 static int __init prepare_dtb_hwdom(struct domain *d, struct kernel_info *kinfo)
 {
     const p2m_type_t default_p2mt = p2m_mmio_direct_c;
@@ -2350,7 +2405,10 @@ int __init construct_hwdom(struct kernel_info *kinfo,
             return rc;
 #ifdef CONFIG_HAS_PCI
         rc = pci_host_bridge_mappings(d);
+        if ( rc < 0 )
+            return rc;
 #endif
+        rc = hwdom_fence_secure_only(d);
     }
     else
         rc = prepare_acpi(d, kinfo);
